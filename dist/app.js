@@ -173,7 +173,8 @@ function selectedGrain(presetId = selectedPreset().value) {
 }
 
 function colorSettings() {
-  const preset = photoPresets[selectedPreset().value];
+  const selected = photoPresets[selectedPreset().value];
+  const preset = selected?.forPhoto ? selected.forPhoto(previewPixels) : selected;
   return {
     preset,
     strength: preset ? Number(elements.strength.value) / 100 : 0,
@@ -183,9 +184,9 @@ function colorSettings() {
   };
 }
 
-function editPixels(pixels, settings) {
+function editPixels(pixels, settings, width, height, startRow = 0) {
   const { preset, strength, brightness, temperature, saturation } = settings;
-  if (preset && strength) preset.grade(pixels, strength);
+  if (preset && strength) preset.grade(pixels, strength, width, height, startRow);
   if (!brightness && !temperature && !saturation) return;
 
   const exposure = 2 ** (brightness / 75);
@@ -208,7 +209,7 @@ function renderPreview() {
   if (!previewPixels) return;
   const { width, height, data } = previewPixels;
   const pixels = new ImageData(new Uint8ClampedArray(data), width, height);
-  editPixels(pixels.data, colorSettings());
+  editPixels(pixels.data, colorSettings(), width, height);
   const { strength, size } = selectedGrain();
   if (strength !== "off") {
     if (previewGrain?.size !== size) {
@@ -367,7 +368,7 @@ async function exportPhoto() {
       for (let y = 0; y < height; y += rows) {
         const rowCount = Math.min(rows, height - y);
         const pixels = context.getImageData(0, y, width, rowCount);
-        editPixels(pixels.data, settings);
+        editPixels(pixels.data, settings, width, height, y);
         if (field) applyFilmGrain(pixels.data, field(y, rowCount, grainBuffer), grain.strength);
         context.putImageData(pixels, 0, y);
         await new Promise(resolve => setTimeout(resolve, 0));

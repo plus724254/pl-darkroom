@@ -850,7 +850,229 @@ function createFilmPreset(suffix, { tone, chroma }, getDelta = filmColorDelta) {
   return createPreset(suffix, rgb => getDelta(rgb, tone, chroma));
 }
 
+// Preview and export use the same unedited crop. A new crop creates new ImageData.
+const portraitScenes = new WeakMap();
+
+function analyzePortraitScene({ data }) {
+  const histogram = new Float64Array(256);
+  let total = 0, chroma = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    const r = data[i], g = data[i + 1], b = data[i + 2], weight = data[i + 3];
+    histogram[Math.round(0.2126 * r + 0.7152 * g + 0.0722 * b)] += weight;
+    chroma += weight * (Math.max(r, g, b) - Math.min(r, g, b));
+    total += weight;
+  }
+  if (!total) return {};
+  function percentile(fraction) {
+    let remaining = total * fraction;
+    for (let i = 0; i < 256; i++) {
+      remaining -= histogram[i];
+      if (remaining <= 0) return i;
+    }
+    return 255;
+  }
+  const low = percentile(0.05), mid = percentile(0.5), high = percentile(0.95);
+  const clamp = x => Math.min(1, Math.max(0, x));
+  return {
+    // Back off contrast on images that already fill the tonal range.
+    contrast: 0.88 - 0.48 * clamp((high - low - 145) / 95),
+    deepen: 0.25 + 0.75 * clamp((mid - 38) / 76),
+    lift: 0.25 + 0.75 * clamp((206 - mid) / 76),
+    color: 0.85 - 0.48 * clamp((chroma / total - 32) / 72),
+  };
+}
+
+// Score warm, moderately saturated pixels. Scale with brightness so shadowed
+// skin can contribute without treating neutral shadows or vivid reds as skin.
+function skinConfidence(r, g, b) {
+  const scale = 1 / (r + 32);
+  const rg = (r - g) * scale, gb = (g - b) * scale;
+  return Math.max(0, Math.min(1, (rg - 0.025) * 13, (0.59 - rg) * 7,
+    (gb + 0.1) * 12, (0.34 - gb) * 10, (rg - 0.55 * gb + 0.04) * 10,
+    (r - 14) / 26, (0.75 - rg - gb) * 6));
+}
+
+// Sample a broad neighborhood from the original crop. The same field is
+// interpolated at export resolution, so band boundaries never affect contrast.
+function portraitLightField({ data, width, height }) {
+  if (!width || !height) return null;
+  const scale = 32 / Math.max(width, height);
+  const cols = Math.max(1, Math.round(width * scale));
+  const rows = Math.max(1, Math.round(height * scale));
+  const sum = new Float64Array(cols * rows);
+  const skin = new Float64Array(sum.length);
+  const weights = new Float64Array(sum.length);
+  for (let y = 0; y < height; y++) {
+    const base = Math.floor(y * rows / height) * cols;
+    for (let x = 0, i = y * width * 4; x < width; x++, i += 4) {
+      const cell = base + Math.floor(x * cols / width);
+      const alpha = data[i + 3];
+      weights[cell] += alpha;
+      skin[cell] += alpha * skinConfidence(data[i], data[i + 1], data[i + 2]);
+      sum[cell] += alpha * (0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2]);
+    }
+  }
+  const field = new Float32Array(sum.length);
+  const mask = new Float32Array(sum.length);
+  for (let j = 0; j < rows; j++) {
+    for (let i = 0; i < cols; i++) {
+      let light = 0, weight = 0, confidence = 0;
+      for (let y = Math.max(0, j - 2); y <= Math.min(j + 2, rows - 1); y++) {
+        for (let x = Math.max(0, i - 2); x <= Math.min(i + 2, cols - 1); x++) {
+          const w = (3 - Math.abs(x - i)) * (3 - Math.abs(y - j));
+          light += w * sum[y * cols + x];
+          confidence += w * skin[y * cols + x];
+          weight += w * weights[y * cols + x];
+        }
+      }
+      field[j * cols + i] = weight ? light / weight : 128;
+      mask[j * cols + i] = weight ? Math.min(1, 2.4 * confidence / weight) : 0;
+    }
+  }
+  return (pixels, source, amount, w, h, start) => {
+    for (let row = 0; row < pixels.length / (4 * w); row++) {
+      const y = Math.max(0, Math.min(rows - 1, (start + row + 0.5) * rows / h - 0.5));
+      const top = Math.floor(y) * cols, bottom = Math.min(top + cols, field.length - cols);
+      for (let x = 0, i = row * w * 4; x < w; x++, i += 4) {
+        if (!pixels[i + 3]) continue;
+        const u = Math.max(0, Math.min(cols - 1, (x + 0.5) * cols / w - 0.5));
+        const a = Math.floor(u), b = Math.min(a + 1, cols - 1);
+        const nearby = mix(mix(field[top + a], field[top + b], u - a),
+          mix(field[bottom + a], field[bottom + b], u - a), y - Math.floor(y));
+        const support = mix(mix(mask[top + a], mask[top + b], u - a),
+          mix(mask[bottom + a], mask[bottom + b], u - a), y - Math.floor(y));
+        const r = source[i], g = source[i + 1], blue = source[i + 2];
+        const luma = 0.2126 * pixels[i] + 0.7152 * pixels[i + 1] + 0.0722 * pixels[i + 2];
+        // Extend the mask into pale highlights and cool penumbra, but stop
+        // at strongly colored clothing, foliage, lips and near-black hair.
+        const fringe = Math.max(0, Math.min(1, (r - 18) / 35, (r - g + 22) / 20,
+          (r - blue + 28) / 25, (g - blue + 35) / 22, (0.58 * r - (r - g)) / 42,
+          (0.68 * r - (r - blue)) / 40, (0.36 * r - (g - blue)) / 28));
+        const protect = Math.min(0.94, skinConfidence(r, g, blue) * (0.24 + 0.68 * support)
+          + 0.76 * fringe * support);
+        if (protect > 0) {
+          // Restore the source chroma while retaining most of the tone curve.
+          const dy = 0.7 * (luma - (0.2126 * r + 0.7152 * g + 0.0722 * blue));
+          pixels[i] = mix(pixels[i], r + dy, protect);
+          pixels[i + 1] = mix(pixels[i + 1], g + dy, protect);
+          pixels[i + 2] = mix(pixels[i + 2], blue + dy, protect);
+        }
+        const diff = luma - nearby;
+        const room = diff > 0 ? 255 - Math.max(pixels[i], pixels[i + 1], pixels[i + 2])
+          : Math.min(pixels[i], pixels[i + 1], pixels[i + 2]);
+        const offset = amount * (1 - 0.55 * protect) * diff / (60 + Math.abs(diff)) * luma * (255 - luma) / 16256
+          * Math.min(1, room / 24);
+        pixels[i] += offset;
+        pixels[i + 1] += offset;
+        pixels[i + 2] += offset;
+      }
+    }
+  };
+}
+
+// HSL hue bands with soft edges. Low-chroma colors fade out of the masks.
+function portraitHues(r, g, b) {
+  const max = Math.max(r, g, b), c = max - Math.min(r, g, b);
+  const hue = !c ? 0 : 60 * (max === r ? (g - b) / c : max === g ? 2 + (b - r) / c : 4 + (r - g) / c);
+  function band(center, radius) {
+    const distance = Math.abs(hue - center);
+    const t = Math.max(0, 1 - Math.min(distance, 360 - distance) / radius);
+    return t * t * (3 - 2 * t) * Math.min(1, c * 5);
+  }
+  return {
+    red: band(0, 32), amber: band(39, 35), gold: band(53, 31),
+    green: band(106, 69), blue: band(218, 66), violet: band(292, 65),
+    skin: band(23, 28) * Math.min(1, Math.max(0, (0.78 - c) * 4)),
+  };
+}
+
+function portraitPreset(name, tone, shadows, lights, saturation, detail, accents) {
+  function build({ contrast = 0.7, deepen = 1, lift = 1, color = 0.75 }, field) {
+    const preset = createPreset(name, ([r, g, b]) => {
+      const y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      const k = Math.min(7, Math.floor(y * 8));
+      const delta = mix(tone[k], tone[k + 1], y * 8 - k) - y * 255;
+      const masks = portraitHues(r, g, b);
+      const skin = masks.skin * Math.min(1, y * 6);
+      const toneShift = delta * contrast * (delta < 0 ? deepen : lift) * (1 - 0.5 * skin);
+      const dark = 9.48 * y * (1 - y) ** 3;
+      const bright = 9.48 * (1 - y) * y ** 3;
+      const [sat, light, dr, dg, db] = accents(masks);
+      const shift = [dr, dg, db];
+      const amount = color * (1 - 0.82 * skin);
+      const mid = 4 * y * (1 - y);
+      return [r, g, b].map((channel, i) => {
+        const tint = shadows[i] * dark + lights[i] * bright;
+        const chromaShift = (saturation + sat - 1) * (channel - y) * 255;
+        const change = toneShift + amount * (tint + chromaShift + mid * (light + shift[i]));
+        // Ease into the channel limit instead of flattening saturated reds and deep shadows.
+        const room = (change > 0 ? 1 - channel : channel) * 255;
+        if (!room) return 0;
+        const excess = Math.abs(change) / room - 0.6;
+        if (excess <= 0) return change;
+        return Math.sign(change) * room * (1 - 0.4 / (1 + excess / 0.4));
+      });
+    });
+    if (!field) return preset;
+    return {
+      suffix: name,
+      grade(pixels, strength, width, height, start = 0) {
+        if (!strength) return;
+        const source = width && height ? new Uint8ClampedArray(pixels) : null;
+        preset.grade(pixels, strength);
+        if (source) field(pixels, source, detail * strength, width, height, start);
+      },
+    };
+  }
+
+  let fallback;
+  return {
+    suffix: name,
+    grade(pixels, strength) {
+      fallback ??= build({});
+      fallback.grade(pixels, strength);
+    },
+    forPhoto(image) {
+      if (!portraitScenes.has(image)) {
+        portraitScenes.set(image, {
+          stats: analyzePortraitScene(image), field: portraitLightField(image), presets: new Map(),
+        });
+      }
+      const scene = portraitScenes.get(image);
+      if (!scene.presets.has(name)) scene.presets.set(name, build(scene.stats, scene.field));
+      return scene.presets.get(name);
+    },
+  };
+}
+
+// Accent callbacks return saturation adjustment, luminance and RGB offsets.
 const photoPresets = {
+  neon: portraitPreset("霓虹街口", [0, 16, 43, 82, 132, 182, 216, 237, 255],
+    [-22, 7, 8], [13, 1, -16], 1.02, 10,
+    ({ red, green, blue, violet }) =>
+      [0.19 * red - 0.32 * green - 0.25 * violet, -12 * green, -13 * green, 10 * blue, 20 * green - 9 * red]),
+  moss: portraitPreset("墨綠夜閃", [0, 35, 48, 67, 104, 154, 210, 238, 255],
+    [-5, 9, -9], [13, -4, 4], 0.73, 13,
+    ({ red, green, blue, violet }) =>
+      [0.35 * red - 0.2 * violet, -17 * green - 10 * blue, 7 * red, 5 * blue, 9 * green]),
+  maple: portraitPreset("楓林斜陽", [0, 32, 54, 83, 122, 164, 201, 226, 255],
+    [4, 3, -5], [21, 1, -17], 0.87, 10,
+    ({ red, amber, green, blue }) =>
+      [0.31 * red + 0.22 * amber - 0.56 * green - 0.25 * blue, -35 * green - 10 * blue,
+        25 * amber + 10 * green, -14 * amber, -12 * red - 9 * green]),
+  ruby: portraitPreset("雪夜緋紅", [0, 15, 40, 79, 133, 182, 217, 238, 255],
+    [-6, -1, 13], [11, -2, 0], 0.96, 9,
+    ({ red, green, blue, violet }) =>
+      [0.3 * red + 0.14 * blue - 0.36 * green - 0.24 * violet, -17 * blue, 14 * red, 4 * red, -36 * red]),
+  honey: portraitPreset("花影午後", [0, 43, 70, 97, 126, 155, 183, 212, 255],
+    [-12, 12, 6], [18, 2, -13], 0.56, 6,
+    ({ gold, green, violet, blue }) =>
+      [0.55 * gold, 19 * gold - 18 * green - 12 * violet - 10 * blue, 15 * gold, -4 * gold, -19 * gold]),
+  "teal-orange": portraitPreset("青橙電影", [0, 28, 53, 87, 130, 170, 205, 231, 255],
+    [-24, 10, 16], [24, 4, -22], 0.95, 8,
+    ({ red, amber, green, blue, violet }) =>
+      [0.14 * amber - 0.27 * green - 0.34 * violet, -7 * green,
+        -28 * green - 18 * blue + 12 * amber, 22 * red + 24 * blue, 44 * green - 10 * blue - 13 * amber]),
   positive: createFilmPreset("紀實正片", classicChrome),
   negative: createFilmPreset("暖影負片", classicNegative),
   standard: createFilmPreset("標準通用", provia),

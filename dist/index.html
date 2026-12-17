@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="description" content="在瀏覽器內套用 F 系列或 R 系列濾鏡、調整色彩、裁切並下載照片。">
+  <meta name="description" content="在瀏覽器內套用 F 系列、R 系列或自訂濾鏡、調整色彩、裁切並下載照片。">
   <meta name="theme-color" content="#f6f5ee">
   <title>光影暗房</title>
   <link rel="stylesheet" href="./styles.css">
@@ -81,6 +81,7 @@
               <legend class="sr-only">濾鏡系列</legend>
               <label><input type="radio" name="filter-series" value="f" checked><span>F Series</span></label>
               <label><input type="radio" name="filter-series" value="r"><span>R Series</span></label>
+              <label><input type="radio" name="filter-series" value="custom"><span>自訂</span></label>
             </fieldset>
             <fieldset class="setting preset-field" id="preset" aria-describedby="preset-note">
               <legend class="sr-only">濾鏡風格</legend>
@@ -156,6 +157,30 @@
                 <label class="preset-option" data-series="r" hidden>
                   <input type="radio" name="preset" value="r-negative" data-note="中間調較亮，紅色偏橘，藍色柔和，綠色偏青。">
                   <span class="preset-tile">負片</span>
+                </label>
+                <label class="preset-option" data-series="custom" hidden>
+                  <input type="radio" name="preset" value="neon" data-note="陰影偏青，保留街燈的暖橘色。">
+                  <span class="preset-tile">霓虹街口</span>
+                </label>
+                <label class="preset-option" data-series="custom" hidden>
+                  <input type="radio" name="preset" value="moss" data-note="暗部帶霧綠，亮部微粉，適合夜間人像。">
+                  <span class="preset-tile">墨綠夜閃</span>
+                </label>
+                <label class="preset-option" data-series="custom" hidden>
+                  <input type="radio" name="preset" value="maple" data-note="加深楓紅，讓黃葉偏琥珀色。">
+                  <span class="preset-tile">楓林斜陽</span>
+                </label>
+                <label class="preset-option" data-series="custom" hidden>
+                  <input type="radio" name="preset" value="ruby" data-note="深藍陰影襯出鮮紅，適合高反差人像。">
+                  <span class="preset-tile">雪夜緋紅</span>
+                </label>
+                <label class="preset-option" data-series="custom" hidden>
+                  <input type="radio" name="preset" value="honey" data-note="灰青陰影搭配柔和蜜黃，適合日光人像。">
+                  <span class="preset-tile">花影午後</span>
+                </label>
+                <label class="preset-option" data-series="custom" hidden>
+                  <input type="radio" name="preset" value="teal-orange" data-note="陰影偏青藍，亮部帶暖橙，適合街景與人像。">
+                  <span class="preset-tile">青橙電影</span>
                 </label>
               </div>
               <p class="style-note" id="preset-note">未套用濾鏡。</p>

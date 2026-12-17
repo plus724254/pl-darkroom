@@ -10,6 +10,11 @@ const filmGrainProfiles = {
   "color-effect": defaultFilmGrain,
   "r-positive": defaultFilmGrain,
   "r-negative": fineFilmGrain,
+  neon: fineFilmGrain,
+  moss: { strength: "weak", size: "coarse" },
+  maple: fineFilmGrain,
+  ruby: defaultFilmGrain,
+  honey: fineFilmGrain,
 };
 
 const FILM_GRAIN_REFERENCE_EDGE = 2400;

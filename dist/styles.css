@@ -133,7 +133,6 @@ h1 span { color: #76823b; margin-left: .11em; }
 select { width: 100%; min-height: 40px; appearance: none; border: 1px solid #d3d6c2; border-radius: 7px; background: var(--panel); padding: 0 28px 0 11px; font-size: 13px; font-weight: 650; }
 select:hover { border-color: #979f7e; }
 .filter-picker { display: grid; gap: 8px; min-inline-size: 0; }
-.filter-series { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .preset-field { min-inline-size: 0; border: 0; padding: 0; margin: 0; }
 .preset-field legend { padding: 0; }
 .preset-options { display: flex; gap: 4px; padding: 3px; overflow-x: auto; scrollbar-width: thin; scrollbar-color: #747b60 transparent; }
